@@ -1,0 +1,85 @@
+import requests
+import time
+from datetime import datetime
+from collections import deque
+
+# CONFIGURATION
+BASE_URL = "http://fx-trading-game-ensimag-challenge.westeurope.azurecontainer.io:443/"
+TRADER_ID = "duQX1K5xlUlqlztpsAQ4rFjwNdIcVH4W"
+PRODUCT = "EURGBP"
+QUANTITY = 1000
+COOLDOWN = 1  # secondes
+
+# PARAMÈTRES STRATÉGIQUES
+WINDOW = 10  # on garde les 10 derniers prix en mémoire
+THRESHOLD = 0.015  # 1.5% de variation => évènement (choc)
+RESET_DELAY = 10  # se calme après 10s, évènement terminé
+
+# MÉMOIRE
+price_window = deque(maxlen=WINDOW)
+last_event = None
+event_active = False
+event_time = None  # savoir si le choc est terminé ou non
+
+# FONCTIONS
+
+def get_price():
+    r = requests.get(f"{BASE_URL}/price/{PRODUCT}")
+    return float(r.json()["price"])  # récupère dernier prix
+
+def get_positions():
+    r = requests.get(f"{BASE_URL}/positions/{TRADER_ID}")
+    return r.json()  # récupère notre portefeuille actuel
+
+def eur_percent():
+    pos = get_positions()
+    return (pos["EUR"] / (pos["EUR"] + pos["GBP"])) * 100  # calcule pourcentage du portefeuille
+
+def trade(side):
+    r = requests.post(f"{BASE_URL}/trade/{PRODUCT}", json={
+        "trader_id": TRADER_ID,
+        "quantity": QUANTITY,
+        "side": side
+    })
+    print(f"✅ TRADE {side} ➜", r.json())
+
+def now():
+    return datetime.now().strftime("%H:%M:%S")  # donne l'heure
+
+# === STRATÉGIE PRINCIPALE ===
+
+print("Stratégie Réaction aux Chocs")
+
+while True:  # tourne à l'infini
+    try:
+        prix = get_price()
+        price_window.append(prix)  # on ajoute à la liste des derniers prix
+        eur_pct = eur_percent()
+
+        if len(price_window) >= 2:
+            variation = (prix - price_window[0]) / price_window[0]  # calcule variation du prix
+
+            if abs(variation) >= THRESHOLD:
+                direction = "Buy" if variation > 0 else "Sell"
+                event_active = True
+                event_time = time.time()
+
+                if direction == "Buy" and eur_pct < 50:
+                    trade("Buy")
+                elif direction == "Sell" and eur_pct > 30:
+                    trade("Sell")
+
+                print(f"⚡ Spike détecté: {variation*100:.2f}% ➜ {direction}")
+
+            # Réinitialise si calme > RESET_DELAY
+            if event_active and time.time() - event_time > RESET_DELAY:
+                event_active = False
+                print("Événement terminé")
+
+        print(f"[{now()}] Prix: {prix:.5f} | EUR%: {eur_pct:.1f}%")
+        time.sleep(COOLDOWN)  # Affiche infos utiles
+
+    # Gestion d'erreur API (on sait jamais)
+    except Exception as e:
+        print("ERREUR :", e)
+        time.sleep(2)
